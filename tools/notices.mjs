@@ -8,7 +8,7 @@
 // 那份清单反而看不出到底分发了什么。
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,12 +66,42 @@ const moduleRootOf = (dir) => {
 };
 
 // 每个依赖模块 → 实际链接的包目录集合。
+// 逐个发布目标都跑一遍取并集：golang.org/x/net 只在 Windows 的构建图里被链接，
+// 单看一台机器生成的清单，到了另一台机器上就对不上，CI 的比对必然失败。
+// 并集只会多列不会漏列，对"随包分发声明"这件事是安全方向。
+const targets = [
+  ["windows", "amd64"],
+  ["linux", "amd64"],
+  ["android", "arm64"],
+];
 const linked = new Map();
-for (const line of go(["list", "-deps", "-f", "{{if .Module}}{{.Module.Path}}\t{{.Dir}}{{end}}", "./..."]).split("\n")) {
-  const [path, dir] = line.split("\t");
-  if (!path || !dir || path === ourModule) continue;
-  if (!linked.has(path)) linked.set(path, new Set());
-  linked.get(path).add(dir.replace(/\\/g, "/"));
+for (const [goos, goarch] of targets) {
+  const out = execFileSync("go", ["list", "-deps", "-f", "{{if .Module}}{{.Module.Path}}\t{{.Dir}}{{end}}", "./..."], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: "0" },
+  });
+  for (const line of out.split("\n")) {
+    const [path, dir] = line.split("\t");
+    if (!path || !dir || path === ourModule) continue;
+    if (!linked.has(path)) linked.set(path, new Set());
+    linked.get(path).add(dir.replace(/\\/g, "/"));
+  }
+}
+
+// 交叉目标的依赖未必在这台机器上缓存过（Windows 用的 x/net 在 Linux runner 上就没下载），
+// 少了就会静默漏一条声明，所以先按需补齐缓存。
+const versions = new Map(
+  go(["list", "-m", "-f", "{{.Path}} {{.Version}}", "all"])
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter(([p, v]) => p && v && v !== "(devel)"),
+);
+for (const path of linked.keys()) {
+  const version = versions.get(path);
+  if (!version) continue;
+  if (existsSync(join(modCache, `${path}@${version}`))) continue;
+  execFileSync("go", ["mod", "download", `${path}@${version}`], { cwd: root, stdio: "inherit" });
 }
 
 const texts = new Map();
@@ -94,14 +124,14 @@ const addFile = (label, version, rel, text, note) => {
 for (const [path, dirs] of [...linked].sort(([a], [b]) => a.localeCompare(b))) {
   const roots = [...dirs].map(moduleRootOf);
   const modRoot = roots.find((r) => r) || "";
-  const versionTag = modRoot.slice(modRoot.lastIndexOf("@") + 1);
+  const moduleVersion = versions.get(path) || modRoot.slice(modRoot.lastIndexOf("@") + 1);
   const seen = new Set();
   const notices = [];
   const take = (dir, name) => {
     const rel = dir === modRoot ? name : `${dir.slice(modRoot.length + 1).replace(/\\/g, "/")}/${name}`;
     if (seen.has(rel)) return;
     seen.add(rel);
-    addFile(path, versionTag, rel, readFileSync(join(dir, name), "utf8").trimEnd(), "");
+    addFile(path, moduleVersion, rel, readFileSync(join(dir, name), "utf8").trimEnd(), "");
   };
   for (const dir of [...dirs].sort()) {
     let d = dir;
@@ -118,6 +148,8 @@ for (const [path, dirs] of [...linked].sort(([a], [b]) => a.localeCompare(b))) {
   }
   // 一个都没捞着（模块没有 per-package 许可，只在根上）：退回模块根的那份。
   if (!seen.size) for (const n of licenseHere(modRoot)) take(modRoot, n);
+  // 根上也没有：明确写出来，别让它静默消失在读清单的人眼前。
+  if (!seen.size) rows.push({ label: path, version: moduleVersion, kind: "未找到许可文本", id: "", rel: "—", note: "需人工确认" });
 }
 
 // Go 运行时与标准库同样是静态链接的，BSD-3 的版权声明要随二进制分发。
@@ -144,6 +176,10 @@ md.push("# 第三方许可声明 / Third-Party Notices");
 md.push("");
 md.push("本文件由 `node tools/notices.mjs` 从 Go 模块缓存逐字生成，请勿手改。");
 md.push("它随应用一起分发（见 `mygo.json` 的 `resources` 第一项），覆盖二进制里静态链接的全部第三方代码。");
+md.push("");
+md.push("范围是三个发布目标（windows/amd64、linux/amd64、android/arm64）实际链接的包的并集：");
+md.push("依赖集合随 GOOS 变，例如 `golang.org/x/net` 只出现在 Windows 的构建图里。取并集意味着");
+md.push("某个平台的包里可能少列一项，但绝不会漏列——同一份清单在所有平台上生成结果一致。");
 md.push("");
 md.push("本应用自身的代码采用 MIT 许可，见仓库根目录的 `LICENSE`。");
 md.push("");

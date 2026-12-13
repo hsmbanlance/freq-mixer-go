@@ -3,6 +3,10 @@
 本文件由 `node tools/notices.mjs` 从 Go 模块缓存逐字生成，请勿手改。
 它随应用一起分发（见 `mygo.json` 的 `resources` 第一项），覆盖二进制里静态链接的全部第三方代码。
 
+范围是三个发布目标（windows/amd64、linux/amd64、android/arm64）实际链接的包的并集：
+依赖集合随 GOOS 变，例如 `golang.org/x/net` 只出现在 Windows 的构建图里。取并集意味着
+某个平台的包里可能少列一项，但绝不会漏列——同一份清单在所有平台上生成结果一致。
+
 本应用自身的代码采用 MIT 许可，见仓库根目录的 `LICENSE`。
 
 ## 依赖清单
