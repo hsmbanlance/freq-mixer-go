@@ -4,7 +4,7 @@
 
 ## Windows
 
-`freq-mixer-setup-1.0.0-amd64.exe` 是安装包，同目录的 `Freq Mixer.exe` 为免安装版，双击即用。未做代码签名，SmartScreen 会提示未知发布者。
+`freq-mixer-setup-1.0.0-amd64.exe` 是安装包，同目录的 `Freq.Mixer.exe` 为免安装版（源文件名是 `Freq Mixer.exe`，GitHub 把资产名里的空格换成了点），双击即用。未做代码签名，SmartScreen 会提示未知发布者。
 
 ## Debian / Ubuntu
 
