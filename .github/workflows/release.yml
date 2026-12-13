@@ -87,16 +87,19 @@ jobs:
       - run: go tool mygo build -platform linux/amd64
       # PKGBUILD 的 source 是本地 tar.gz，所以打包只需在 Arch 容器里跑 makepkg，
       # 不必在 ubuntu runner 上装 pacman。
+      # --nodeps 是必需的：depends 里的 gtk3 与 noto-fonts-cjk 是"装到用户机器上"
+      # 才需要的运行时依赖，而 package() 只是拷文件，容器里没有它们，
+      # 默认的依赖检查会以 exit 8 收场。
       - name: makepkg 出 .pkg.tar.zst
         run: |
           rm -rf /tmp/pkgwork && mkdir -p /tmp/pkgwork
           cp build/linux-amd64/PKGBUILD build/linux-amd64/*.tar.gz \
              build/linux-amd64/freq-mixer-*.png /tmp/pkgwork/
           docker run --rm -v /tmp/pkgwork:/work archlinux/archlinux:latest bash -euo pipefail -c '
-            pacman -Syu --noconfirm --needed base-devel
+            pacman -Syu --noconfirm --needed base-devel zstd
             useradd -m builder
             chown -R builder:builder /work
-            su builder -c "cd /work && makepkg -f --noconfirm"
+            su builder -c "cd /work && makepkg -f --nodeps"
           '
           cp /tmp/pkgwork/*.pkg.tar.zst build/linux-amd64/
       - name: 传到草稿
@@ -126,6 +129,10 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # 该 action 的 packages 默认含 'tools'，而这个包已从 SDK 仓库下架，
+          # 沿用默认值会在 setup 阶段就 "Failed to find package 'tools'" 失败。
+          packages: platform-tools
       # mygo 的模板把 compileSdk 定为 36，NDK 取 SDK 里最新的；这里显式装上，
       # 免得 runner 镜像变了就让构建找不到工具链
       - name: 装 NDK 与 platform 36
