@@ -1,0 +1,147 @@
+name: Release
+
+# 推 v* 标签即出全平台包。MyGo 不用 cgo，所以 Windows/Linux/Android 都能
+# 在 ubuntu runner 上交叉编出来；只有 macOS 包需要 mac 机器，不在本清单里。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # 建草稿 release，并往里头传产物
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt 干净
+        run: test -z "$(gofmt -l .)"
+      - name: vet
+        run: go vet ./...
+      - name: 引擎、模型、接线层全跑
+        run: go test ./...
+      # 依赖一变，随包分发的许可声明就得跟着变。重新生成一遍再比差异，
+      # 免得发出一个"二进制里有 x/net、声明里还写着上一版"的包。
+      - name: 第三方许可声明与依赖表一致
+        run: |
+          node tools/notices.mjs
+          git diff --exit-code THIRD-PARTY-NOTICES.md
+
+  draft-release:
+    name: 开草稿 Release
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # 产物文件名里的版本取自 mygo.json：标签和它对不上就先报错，别静默发出
+      # 一份"v1.0.1 里面装着 1.0.0"的 release。
+      - name: 校验版本
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
+      # 草稿先建，各平台再往同一份里塞。没有这一步，并行的 job 会各建一个草稿。
+      - name: 建草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "Freq Mixer $GITHUB_REF_NAME" \
+              --notes-file .github/release-notes.md
+          fi
+
+  windows:
+    name: Windows (amd64)
+    needs: draft-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # 非 Windows 机器上 mygo 不会自己去下 NSIS，makensis 必须先装在系统里
+      - name: 装 NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: go tool mygo build -platform windows/amd64
+      - name: 传到草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" build/windows-amd64/*.exe --clobber
+
+  linux:
+    name: Debian / RedHat / Arch 系 (amd64)
+    needs: draft-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # 一条命令同时出 deb、rpm 和 PKGBUILD——格式都是 mygo 用 Go 自己写的
+      - run: go tool mygo build -platform linux/amd64
+      # PKGBUILD 的 source 是本地 tar.gz，所以打包只需在 Arch 容器里跑 makepkg，
+      # 不必在 ubuntu runner 上装 pacman。
+      - name: makepkg 出 .pkg.tar.zst
+        run: |
+          rm -rf /tmp/pkgwork && mkdir -p /tmp/pkgwork
+          cp build/linux-amd64/PKGBUILD build/linux-amd64/*.tar.gz \
+             build/linux-amd64/freq-mixer-*.png /tmp/pkgwork/
+          docker run --rm -v /tmp/pkgwork:/work archlinux/archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel
+            useradd -m builder
+            chown -R builder:builder /work
+            su builder -c "cd /work && makepkg -f --noconfirm"
+          '
+          cp /tmp/pkgwork/*.pkg.tar.zst build/linux-amd64/
+      - name: 传到草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            build/linux-amd64/*.deb \
+            build/linux-amd64/*.rpm \
+            build/linux-amd64/*.pkg.tar.zst \
+            build/linux-amd64/*.tar.gz \
+            build/linux-amd64/PKGBUILD \
+            build/linux-amd64/install.sh \
+            --clobber
+
+  android:
+    name: Android (APK + AAB)
+    needs: draft-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      # mygo 的模板把 compileSdk 定为 36，NDK 取 SDK 里最新的；这里显式装上，
+      # 免得 runner 镜像变了就让构建找不到工具链
+      - name: 装 NDK 与 platform 36
+        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
+      - name: 构建 APK 与 AAB
+        run: go tool mygo build -platform android
+      - name: 传到草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" build/android/*.apk build/android/*.aab --clobber
+
+  publish:
+    name: 发布
+    needs: [windows, linux, android]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

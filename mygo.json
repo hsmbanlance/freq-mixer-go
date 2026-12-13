@@ -1,0 +1,31 @@
+{
+  "name": "Freq Mixer",
+  "slug": "freq-mixer",
+  "identifier": "com.qoder.freqmixer.go",
+  "version": "1.0.0",
+  "copyright": "Copyright © 2026 Qoder",
+  "license": "MIT",
+  "out": "build",
+  "resources": [
+    "THIRD-PARTY-NOTICES.md",
+    "LICENSE"
+  ],
+  "linux": {
+    "comment": "Multi-frequency mixer",
+    "categories": ["AudioVideo", "Audio"],
+    "webview": false,
+    "depends": {
+      "deb": ["fonts-noto-cjk"],
+      "rpm": ["google-noto-sans-cjk-fonts"],
+      "arch": ["noto-fonts-cjk"]
+    }
+  },
+  "android": {
+    "minSdk": 26,
+    "splash": "#0F1115",
+    "adaptiveIcon": {
+      "foreground": "resources/icon.png",
+      "background": "#0F1115"
+    }
+  }
+}

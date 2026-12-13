@@ -1,0 +1,15 @@
+# MyGo 生成的安卓宿主工程：每次构建都重写，本仓库里没有一个文件是手写的
+.mygo/
+
+# 构建产物；发布出去的那份在 GitHub Release 的资产里
+build/
+
+# 早期实验留在根目录的可执行文件
+/freq-mixer.exe
+
+# Go 与编辑器杂项
+*.test
+*.out
+*.prof
+.idea/
+.vscode/
